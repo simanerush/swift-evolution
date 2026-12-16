@@ -3,6 +3,7 @@
 - Proposal: [SE-NNNN](NNNN-align-nonisolated-semantics.md)
 - Authors: [Sima Nerush](https://github.com/simanerush),
   [Holly Borla](https://github.com/hborla),
+  [Nick Teissler](https://github.com/nteissler),
   [Pavel Yaskevich](https://github.com/xedin)
 - Review Manager: TBD
 - Status: **Awaiting implementation**
