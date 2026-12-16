@@ -15,7 +15,7 @@
 
 ## Summary of changes
 
-This proposal makes an explicit `nonisolated` on a protocol requirement have the same meaning as an unannotated requirement: the absence of isolation. Witnesses no longer infer the `nonisolated` default from such requirements, and get their isolation from their own context instead, as they already do in `MainActor` default isolation modules.
+Today, witnesses of protocol requirements that are marked with `nonisolated` do not infer the isolation of the declaring type by default. Under this proposal, witnesses of `nonisolated` requirement will behave no different then witnesses on unannotated requirement, inferring the isolation of the enclosing type if present.
 
 ## Motivation
 
