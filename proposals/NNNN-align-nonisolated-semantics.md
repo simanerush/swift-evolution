@@ -10,7 +10,7 @@
 - Vision:
   [Improving the approachability of data-race safety](https://github.com/swiftlang/swift-evolution/blob/main/visions/approachable-concurrency.md)
 - Implementation:
-- Upcoming Feature Flag: `MyFeatureName`
+- Upcoming Feature Flag: `NoExplicitNonIsolated`
 - Review: ([pitch](https://forums.swift.org/...))
 
 ## Summary of changes
