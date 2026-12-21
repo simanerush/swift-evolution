@@ -19,28 +19,39 @@ Today, witnesses of protocol requirements that are marked with `nonisolated` do 
 
 ## Motivation
 
-In most positions, `nonisolated` means the absence of isolation. In a module with `nonisolated` default isolation, spelling `nonisolated` on a function is the same as writing nothing at all, and in a module with `MainActor` default isolation, it lets the programmer opt the declaration out of the default.
+> **Note:** Unless noted otherwise, code examples in this proposal assume the
+> Swift 6 language mode with the default `nonisolated` actor isolation.
 
-Since [SE-0449](https://github.com/swiftlang/swift-evolution/blob/main/proposals/0449-nonisolated-for-global-actor-cutoff.md), `nonisolated` can also be written on types, extensions, and protocols, and its meaning is consistent: the declaration isn't isolated. An unannotated type can infer global actor isolation from its conformances, superclass, and property wrappers. Writing `nonisolated` on the type states that the type isn't isolated, so there is nothing left to infer: the type and the members declared in it remain `nonisolated`. Stopping the inference isn't a separate meaning of `nonisolated` on types; it follows from `nonisolated` meaning the absence of isolation:
+Writing `nonisolated` on a function, property, or type states that the declaration isn't isolated to any actor, so it can be used synchronously from any isolation domain, including the main actor:
 
 ```swift
+func format(_ key: String) -> String { key.lowercased() }
+nonisolated func normalize(_ key: String) -> String { key.lowercased() }
+
 @MainActor
-protocol Job {
-  func run()
+final class KeyStore {
+  nonisolated func maxKeys() -> Int { 100 }
 }
 
-struct SyncJob: Job { // inferred '@MainActor' from the conformance to 'Job'
-  func run() { } // main actor-isolated
+@MainActor
+func useOnMainActor(_ store: KeyStore) {
+  _ = format("Key")
+  _ = normalize("Key")
+  _ = store.maxKeys()
 }
 
-nonisolated struct PrintJob: Job { // not isolated
-  func run() { } // nonisolated
+nonisolated func useFromAnywhere(_ store: KeyStore) {
+  _ = format("Key")
+  _ = normalize("Key")
+  _ = store.maxKeys()
 }
 ```
 
-In each of these positions, `nonisolated` applies to the declaration it's written on, and to the declarations inside it.
+In the above code, writing `nonisolated` on `normalize(_:)` has the same meaning as omitting it on `format(_:)`, and callers can call these functions from any isolation domain.
 
-Protocol requirements are the only exception. An explicit `nonisolated` on a requirement doesn't just say that the requirement isn't isolated, it also becomes a source of isolation inference: a witness written in the same scope as the conformance infers `nonisolated` from the requirement, overriding the isolation of the conforming type. To get the conforming type's isolation back, the programmer has to override the inferred `nonisolated` by writing the isolation on the witness explicitly.
+Generally, _explicit_ `nonisolated` and _implicit_ `nonisolated` behave the same way, unless `nonisolated` is used to stop global actor inference coming from a protocol conformance or from the type's isolation.
+
+The only exception are protocol requirements. An explicit `nonisolated` on a requirement doesn't just say that the requirement isn't isolated, it also becomes a source of isolation inference, since a witness written in the same scope as the conformance infers `nonisolated` from the requirement, overriding the isolation of the conforming type. To get the conforming type's isolation back, the programmer has to override the inferred `nonisolated` by writing the isolation on the witness explicitly.
 
 Consider two protocols whose requirements are both `nonisolated`, one written explicitly and one implicitly:
 
@@ -72,7 +83,7 @@ final class SessionStore: Clearable { // error: conformance of 'SessionStore' to
 }
 ```
 
-`clear()` is main actor-isolated like every other member of `SessionStore`, so the conformance is diagnosed. `purge()`, however, is inferred to be `nonisolated` because of the `nonisolated` keyword on a requirement in a different declaration, and the error shows up in its body instead. Nothing at the declaration of `purge()` indicates that it isn't isolated to the main actor.
+In the code above, `clear()` is main actor-isolated like every other member of `SessionStore`, so the conformance is diagnosed. `purge()`, however, is inferred to be `nonisolated` because of the `nonisolated` keyword on a requirement in a different declaration, and the error is shown in its body instead. Nothing at the declaration of `purge()` indicates that it isn't isolated to the main actor.
 
 The error on `SessionStore` can be resolved by isolating its conformance to `Clearable` to the main actor, which lets the main actor-isolated `clear()` satisfy the requirement. The same doesn't work for `ResponseCache`: `purge()` still infers `nonisolated` from the requirement, regardless of the isolation of the conformance, so isolating the conformance doesn't make `purge()` main actor-isolated:
 
@@ -113,7 +124,7 @@ extension ResponseCache {
 }
 ```
 
-The behavior of explicit `nonisolated` also depends on how the protocol's module was compiled. In a module with `MainActor` default isolation, a protocol whose requirements aren't isolated has to say so explicitly, for example as a `nonisolated protocol`. Witnesses in client modules then infer `nonisolated` from those requirements, while the witnesses for the same protocol declared in a module with `nonisolated` default isolation don't:
+The behavior of explicit `nonisolated` also depends on how the protocol's module was compiled. In a module with `MainActor` default isolation, a protocol whose requirements aren't isolated has to specify that by declaring a `nonisolated protocol`. Witnesses in client modules then infer `nonisolated` from those requirements, while the witnesses for the same protocol declared in a module with `nonisolated` default isolation don't:
 
 ```swift
 // Module A, compiled with '-default-isolation MainActor'
@@ -143,11 +154,11 @@ final class SessionStore: Clearable {
 
 As the code above demonstrates, the same code infers different isolation for its witnesses depending on the module's default isolation, which makes it harder to move code between targets and to reason about it.[^1]
 
-[^1]: This discrepancy was discussed in [Effects of explicit nonisolated on isolation inference](https://forums.swift.org/t/effects-of-explicit-nonisolated-on-isolation-inference/82961).
+[^1]: This discrepancy was discussed on Swift Forums in [Effects of explicit nonisolated on isolation inference](https://forums.swift.org/t/effects-of-explicit-nonisolated-on-isolation-inference/82961).
 
 ## Proposed solution
 
-We propose that an explicit `nonisolated` on a protocol requirement mean the absence of isolation in every module, regardless of its default isolation. Witnesses don't infer `nonisolated` from such requirements, and get their isolation from their own context, the same way they do for unannotated requirements.
+We propose that an explicit `nonisolated` on a protocol requirement mean the absence of isolation. Witnesses don't infer `nonisolated` from such requirements, and get their isolation from their own context, the same way they already do for unannotated requirements.
 
 Under this proposal, `ResponseCache` and `SessionStore` from the motivation section behave the same way. `purge()` and `clear()` are both main actor-isolated, letting the programmer isolate the conformances:
 
@@ -275,9 +286,6 @@ This proposal doesn't change the ABI of any declaration whose isolation is uncha
 
 Adopting the upcoming feature can change the isolation of witnesses, including `public` ones. Library authors should mark the affected witnesses `nonisolated` explicitly when adopting the feature, so that clients aren't affected. With the witnesses annotated, the feature can be adopted and un-adopted without affecting source or ABI compatibility.
 
-## Future directions
-
-
 ## Alternatives considered
 
 ### Infer `nonisolated` from every `nonisolated` requirement
@@ -287,5 +295,3 @@ Instead of ignoring an explicit `nonisolated` on a requirement, the compiler cou
 ### A dedicated spelling for pushing witnesses toward `nonisolated`
 
 A protocol author could be given a new spelling that requests `nonisolated` witnesses, keeping the current inference behind an explicit opt-in. As discussed in [SE-0466](https://github.com/swiftlang/swift-evolution/blob/main/proposals/0466-control-default-actor-isolation.md#alternative-to-sendablemetatype-for-suppressing-main-actor-inference), inheriting from `SendableMetatype` already expresses that conformances to a protocol should be `nonisolated`, so this proposal doesn't introduce new syntax.
-
-## Acknowledgments
