@@ -1,8 +1,7 @@
-# Align the semantics of `nonisolated`
+# Don't infer witness isolation from `nonisolated` protocol requirements
 
 - Proposal: [SE-NNNN](NNNN-align-nonisolated-semantics.md)
 - Authors: [Sima Nerush](https://github.com/simanerush),
-  [Holly Borla](https://github.com/hborla),
   [Nick Teissler](https://github.com/nteissler),
   [Pavel Yaskevich](https://github.com/xedin)
 - Review Manager: TBD
@@ -15,79 +14,28 @@
 
 ## Summary of changes
 
-Today, witnesses of protocol requirements that are marked with `nonisolated` do not infer the isolation of the declaring type by default. Under this proposal, witnesses of `nonisolated` requirement will behave no different then witnesses on unannotated requirement, inferring the isolation of the enclosing type if present.
+Today, witnesses of protocol requirements that are marked with `nonisolated` do not infer the isolation of the declaring type by default. Under this proposal, witnesses of `nonisolated` requirements will behave no differently from witnesses of unannotated requirements, inferring the isolation of the enclosing type if present. To avoid introducing even more confusing behaviors into the language, the feature flag implementing these changes will be enabled unconditionally.
 
 ## Motivation
 
 > **Note:** Unless noted otherwise, code examples in this proposal assume the
 > Swift 6 language mode with the default `nonisolated` actor isolation.
 
-Writing `nonisolated` on a function, property, or type states that the declaration isn't isolated to any actor, so it can be used synchronously from any isolation domain, including the main actor:
+Today, a library author's stylistic choice of whether to write `nonisolated` explicitly on a protocol can cause a meaningful semantic difference in client code:
 
 ```swift
-func format(_ key: String) -> String { key.lowercased() }
-nonisolated func normalize(_ key: String) -> String { key.lowercased() }
-
-@MainActor
-final class KeyStore {
-  nonisolated func maxKeys() -> Int { 100 }
+// Module A
+public nonisolated protocol Purgeable {
+  func purge()
 }
 
-@MainActor
-func useOnMainActor(_ store: KeyStore) {
-  _ = format("Key")
-  _ = normalize("Key")
-  _ = store.maxKeys()
-}
-
-nonisolated func useFromAnywhere(_ store: KeyStore) {
-  _ = format("Key")
-  _ = normalize("Key")
-  _ = store.maxKeys()
-}
-```
-
-In the above code, writing `nonisolated` on `normalize(_:)` has the same meaning as omitting it on `format(_:)`, and callers can call these functions from any isolation domain.
-
-Generally, _explicit_ `nonisolated` and _implicit_ `nonisolated` behave the same way, unless `nonisolated` is used to stop global actor inference coming from a protocol conformance or from the type's isolation.
-
-The only exception are protocol requirements. An explicit `nonisolated` on a requirement doesn't just say that the requirement isn't isolated, it also becomes a source of isolation inference, since a witness written in the same scope as the conformance infers `nonisolated` from the requirement, overriding the isolation of the conforming type. To get the conforming type's isolation back, the programmer has to override the inferred `nonisolated` by writing the isolation on the witness explicitly.
-
-Consider two protocols whose requirements are both `nonisolated`, one written explicitly and one implicitly:
-
-```swift
-protocol Purgeable {
-  nonisolated func purge()
-}
-
-protocol Clearable {
+public protocol Clearable {
   func clear()
 }
 
-@MainActor
-final class ResponseCache: Purgeable {
-  var entries: [String] = []
+// Client code
+import A
 
-  func purge() {
-    entries.removeAll() // error: main actor-isolated property 'entries' can not be mutated from a nonisolated context
-  }
-}
-
-@MainActor
-final class SessionStore: Clearable { // error: conformance of 'SessionStore' to protocol 'Clearable' crosses into main actor-isolated code and can cause data races
-  var entries: [String] = []
-
-  func clear() { // note: main actor-isolated instance method 'clear()' cannot satisfy nonisolated requirement
-    entries.removeAll()
-  }
-}
-```
-
-In the code above, `clear()` is main actor-isolated like every other member of `SessionStore`, so the conformance is diagnosed. `purge()`, however, is inferred to be `nonisolated` because of the `nonisolated` keyword on a requirement in a different declaration, and the error is shown in its body instead. Nothing at the declaration of `purge()` indicates that it isn't isolated to the main actor.
-
-The error on `SessionStore` can be resolved by isolating its conformance to `Clearable` to the main actor, which lets the main actor-isolated `clear()` satisfy the requirement. The same doesn't work for `ResponseCache`: `purge()` still infers `nonisolated` from the requirement, regardless of the isolation of the conformance, so isolating the conformance doesn't make `purge()` main actor-isolated:
-
-```swift
 @MainActor
 final class ResponseCache: @MainActor Purgeable {
   var entries: [String] = []
@@ -101,66 +49,21 @@ final class ResponseCache: @MainActor Purgeable {
 final class SessionStore: @MainActor Clearable {
   var entries: [String] = []
 
-  func clear() { // okay, the conformance is main actor-isolated
+  func clear() {
     entries.removeAll()
   }
 }
 ```
 
-To get the behavior of `SessionStore`, the programmer has to also write `@MainActor` on `purge()` itself.
+In the above code, the isolation of the requirements of both `Purgeable` and `Clearable` is the same. One is explicitly `nonisolated`, and the other is `nonisolated` by default. Since the protocols are both `nonisolated`, it is possible to conform to them with a `@MainActor`-isolated conformance, which is what a programmer would want most of the time when conforming a `@MainActor`-isolated type.
 
-The inference only applies to witnesses written in the same scope as the conformance, so moving `purge()` into an extension changes its isolation:
-
-```swift
-@MainActor
-final class ResponseCache: Purgeable { // error: conformance of 'ResponseCache' to protocol 'Purgeable' crosses into main actor-isolated code and can cause data races
-  var entries: [String] = []
-}
-
-extension ResponseCache {
-  func purge() { // main actor-isolated, like the rest of 'ResponseCache'
-    entries.removeAll()
-  }
-}
-```
-
-The behavior of explicit `nonisolated` also depends on how the protocol's module was compiled. In a module with `MainActor` default isolation, a protocol whose requirements aren't isolated has to specify that by declaring a `nonisolated protocol`. Witnesses in client modules then infer `nonisolated` from those requirements, while the witnesses for the same protocol declared in a module with `nonisolated` default isolation don't:
-
-```swift
-// Module A, compiled with '-default-isolation MainActor'
-public nonisolated protocol Purgeable {
-  func purge()
-}
-
-// Module B, compiled with 'nonisolated' default isolation
-public protocol Clearable {
-  func clear()
-}
-
-// Client module, compiled with 'nonisolated' default isolation
-import A
-import B
-
-@MainActor
-final class ResponseCache: Purgeable {
-  func purge() { } // inferred 'nonisolated'
-}
-
-@MainActor
-final class SessionStore: Clearable {
-  func clear() { } // main actor-isolated
-}
-```
-
-As the code above demonstrates, the same code infers different isolation for its witnesses depending on the module's default isolation, which makes it harder to move code between targets and to reason about it.[^1]
-
-[^1]: This discrepancy was discussed on Swift Forums in [Effects of explicit nonisolated on isolation inference](https://forums.swift.org/t/effects-of-explicit-nonisolated-on-isolation-inference/82961).
+However, the inference behavior when conforming an isolated type to these two protocols is different. In the case of `Purgeable`, the witness is inferred as `nonisolated`, producing an error when attempting to access actor-isolated state. By contrast, with `Clearable`, the witness infers the actor isolation from the conforming type and compiles without errors. Programmers have encountered this difference and found it [confusing](https://forums.swift.org/t/effects-of-explicit-nonisolated-on-isolation-inference/82961).
 
 ## Proposed solution
 
-We propose that an explicit `nonisolated` on a protocol requirement mean the absence of isolation. Witnesses don't infer `nonisolated` from such requirements, and get their isolation from their own context, the same way they already do for unannotated requirements.
+We propose that an explicit `nonisolated` on a protocol requirement behave the same way as an implicit `nonisolated` and have no impact on witness isolation. Witnesses do not infer `nonisolated` from such requirements and instead get their isolation from their own context, the same way they already do for unannotated requirements.
 
-Under this proposal, `ResponseCache` and `SessionStore` from the motivation section behave the same way. `purge()` and `clear()` are both main actor-isolated, letting the programmer isolate the conformances:
+Under this proposal, `ResponseCache` and `SessionStore` from the [Motivation](#motivation) section behave the same way. `purge()` and `clear()` are both main actor-isolated, letting the programmer isolate the conformances:
 
 ```swift
 @MainActor
@@ -186,9 +89,13 @@ final class SessionStore: @MainActor Clearable {
 
 ### Explicit `nonisolated` on protocol requirements
 
-Under this proposal, a  witness doesn't infer isolation from a requirement that is explicitly `nonisolated` (including `nonisolated(unsafe)`). It gets its isolation from its context, as it would for an unannotated requirement:
+Under this proposal, a witness does not infer isolation from a requirement that is explicitly `nonisolated`. It gets its isolation from its context, as it would for an unannotated requirement:
 
 ```swift
+class State { // non-Sendable
+  var count = 0
+}
+
 protocol P {
   nonisolated func f()
 }
@@ -198,38 +105,190 @@ protocol Q {
 }
 
 @MainActor
-struct S1: P {
-  func f() { } // main actor-isolated, previously inferred 'nonisolated'
+struct S1: @MainActor P {
+  var state = State()
+
+  func f() { // main actor-isolated, previously inferred 'nonisolated'
+    state.count += 1 // okay
+  }
 }
 
 @MainActor
-struct S2: Q {
-  func g() { } // main actor-isolated
+struct S2: @MainActor Q {
+  var state = State()
+
+  func g() { // main actor-isolated
+    state.count += 1 // okay
+  }
 }
 ```
 
-The rule doesn't depend on where the witness is written, or on the default isolation of the module that declares the protocol:
+The inference applies both in the primary type declaration and in extensions:
 
 ```swift
 @MainActor
-struct S3: P { }
+struct S3 {
+  var state = State()
+}
 
-extension S3 {
-  func f() { } // main actor-isolated, as before
+extension S3: @MainActor P {
+  func g() { // normal methods are main actor-isolated
+    state.count += 1 // okay
+  }
+
+  func f() { // witness is main actor-isolated, previously inferred 'nonisolated'
+    state.count += 1 // okay
+    g() // okay
+  }
 }
 ```
+
+### Subclassing behavior
+
+This inference behavior exists for classes too and is still an open question. This was covered in the vision for approachable concurrency. We have not evaluated the implications of changing the inference behavior for class overrides.
+
+```swift
+@MainActor
+class Base {
+  var state = 0
+  nonisolated func f() {} // nonisolated is a requirement of the method.
+}
+
+// we could have isolated subclasses...
+
+class Sub: Base {
+  @MainActor override func f() { // option a) infer nonisolated because it would be invalid otherwise
+                                 // option b) consistent inference rules, force programmer to write nonisolated.
+                                 // consequence: another possible source break if nonisolated is not already written. only in swift 6.
+    state += 1 // error: main actor-isolated property 'state' can not be mutated from a nonisolated context
+  }
+}
+
+@MainActor
+final class Obj: NSObject {
+  var state = 0
+  override var description: String { // implicit nonisolated on NSObject
+    "\(state)" // warning: 'state' can not be referenced from a nonisolated context
+  }
+}
+```
+
+// TODO: needs actually figuring out how bad the source break is
 
 ## Source compatibility
 
-This proposal has no source compatibility impact. The new rules will take effect in a future language mode. In the Swift 6 language mode, and in the Swift 5 language mode with complete concurrency checking, the compiler emits warnings at the affected code sites.
+Under this proposal, the new behavior is enabled unconditionally. This is done for a few reasons:
 
-In the future language mode, this proposal changes the isolation of witnesses that are currently inferred to be `nonisolated` from an explicitly `nonisolated` requirement. Such a witness gets the isolation of its surrounding context, so existing code can stop compiling:
-
-* uses of the witness from outside of its isolation domain become errors, and
-* the conformance crosses into isolated code, which is an error unless the conformance is isolated.
+- Elsewhere in the language, implicit or explicit annotations do not have differences in behavior. For example, a type annotation behaves the same whether it was inferred or spelled out.
+- Isolation rules can be hard to reason about today, and enabling this inference change under a feature flag would only complicate the rules further.
+- Staging this feature under a feature flag would mean that the behavior of witness isolation differs across clients with different compilation settings. This would make it impossible for library authors to express intended isolation for a protocol requirement to account for clients with the flag enabled:
 
 ```swift
-// language-version=future
+// Module Library
+@MainActor
+public protocol Logger {
+  nonisolated var category: String { get }
+}
+
+// Client A (feature flag OFF)
+import Library
+
+@MainActor
+final class FileLogger: Logger {
+  var category: String { "file" } // okay: inferred 'nonisolated'
+}
+
+// Client B (feature flag ON)
+import Library
+
+@MainActor
+final class FileLogger: Logger { // error: conformance of 'FileLogger' to protocol 'Logger' crosses into main actor-isolated code and can cause data races
+  var category: String { "file" } // main actor-isolated
+}
+```
+
+### Runtime behavior
+
+Changing a witness's inferred isolation from `nonisolated` to a global actor can change runtime behavior, even for code that continues to compile without diagnostics:
+
+```swift
+protocol Loader {
+  nonisolated func load() async -> Data
+}
+
+@MainActor
+final class FeedLoader: Loader {
+  func load() async -> Data {
+    await parse(download())
+  }
+  // before: nonisolated
+  // after:  @MainActor
+}
+```
+
+Because `load()` is `async`, the conformance remains valid without needing to be an isolated conformance. At runtime, however, `FeedLoader.load()` now hops to and executes on `MainActor` instead of running off the main actor (on the concurrent executor, or on the caller's executor under `NonisolatedNonsendingByDefault`).
+
+In the Swift 6 language mode (where dynamic actor isolation checking from [SE-0423](https://github.com/swiftlang/swift-evolution/blob/main/proposals/0423-dynamic-actor-isolation.md) is enabled by default), newly isolated witnesses can also introduce runtime executor checks that crash if executed off the actor. Because nonisolated conformances with synchronous isolated witnesses fail to compile in Swift 6, this only arises in a few narrow cases:
+
+- **Closures inside an `async` witness** that now inherit the witness's global actor isolation and are passed to a Swift 5 module API invoked off the actor:
+
+```swift
+// Swift 5 module
+public func runInBackground(_ body: @escaping () -> Void) { ... }
+
+// Swift 6 module
+protocol Fetcher {
+  nonisolated func fetch() async
+}
+
+@MainActor
+final class FeedFetcher: Fetcher {
+  func fetch() async {
+    runInBackground {
+      // before: nonisolated
+      // after:  @MainActor; crashes if invoked off the main actor
+    }
+  }
+}
+```
+
+- **Synchronous witnesses on an already-isolated conformance** that cross into unchecked code off the actor—through an **`@objc` thunk**, as a **function value** passed to a Swift 5 module, or via a **closure** inside the witness passed to a Swift 5 module:
+
+```swift
+// Swift 5 module
+public func schedule(_ callback: @escaping () -> Void) { ... }
+
+// Swift 6 module
+protocol SyncTask {
+  func prepare()
+  nonisolated func run()
+}
+
+@MainActor
+final class IndexTask: @MainActor SyncTask {
+  func prepare() { }
+  func run() { } // before: nonisolated; after: @MainActor
+}
+
+@MainActor
+func enqueue(_ task: IndexTask) {
+  schedule(task.run) // after: crashes if invoked off the main actor
+}
+```
+
+### Staging across language modes
+
+To preserve source compatibility in the Swift 5 language mode, affected witnesses infer their enclosing global actor isolation as `@preconcurrency` (for example, `@preconcurrency @MainActor`). This downgrades diagnostics at nonisolated conformances and synchronous nonisolated call sites to warnings in Swift 5, allowing existing Swift 5 code to keep compiling while surfacing the migration sites.
+
+An exception is made for protocols inheriting from `SendableMetatype`. Because isolated conformances to such protocols are prohibited, the only valid way to satisfy the conformance is to explicitly mark the witness `nonisolated`. In this case, `@preconcurrency` is not inferred on the witness in Swift 5, and synchronous nonisolated calls to the witness become hard errors.
+
+In the Swift 6 language mode, affected witnesses infer their enclosing global actor isolation directly without `@preconcurrency`. As a result, existing Swift 6 code stops compiling when:
+
+- The witness is called synchronously from outside its isolation domain, or
+- The conformance is not isolated and crosses into actor-isolated code.
+
+```swift
+// Swift 6 language mode
 
 protocol P {
   nonisolated func f()
@@ -245,19 +304,14 @@ nonisolated func test(_ s: S) {
 }
 ```
 
-In the Swift 6 language mode, and in the Swift 5 language mode with complete concurrency checking, the compiler warns at each witness whose isolation will change, that is, a witness that infers `nonisolated` from an explicitly `nonisolated` requirement, while its context is isolated:
+To resolve these diagnostics, the programmer has two options depending on the intended isolation of the witness:
+
+- **Keep the previous behavior** by marking the witness `nonisolated`. This preserves synchronous nonisolated access and satisfies nonisolated conformances in every language mode, and is required when the protocol inherits from `SendableMetatype`, which does not permit isolated conformances:
 
 ```swift
-// language-version=6, or language-version=5 with -strict-concurrency=complete
-
-protocol P {
-  nonisolated func f()
-}
-
 @MainActor
 struct S: P {
-  func f() { } // warning: instance method 'f()' will not infer 'nonisolated' from protocol requirement 'f()' in a future language mode, and will be main actor-isolated
-               // note: mark 'f()' 'nonisolated' to keep its current behavior
+  nonisolated func f() { } // okay
 }
 
 nonisolated func test(_ s: S) {
@@ -265,7 +319,45 @@ nonisolated func test(_ s: S) {
 }
 ```
 
-The warning is resolved by spelling out the witness's isolation. To keep the current behavior, the programmer marks the witness `nonisolated`, which has the same meaning in every language mode:
+- **Keep the witness isolated** by isolating the conformance (for example, `@MainActor P`, when the protocol does not inherit from `SendableMetatype`) and updating callers to access the witness from that isolation domain (or asynchronously with `await`):
+
+```swift
+@MainActor
+struct S: @MainActor P {
+  func f() { } // main actor-isolated
+}
+
+@MainActor
+func test(_ s: S) {
+  s.f() // okay
+}
+```
+
+### Migration mode
+
+To help existing Swift 5 and Swift 6 codebases audit and mechanically migrate affected witnesses, this proposal supports a migration mode enabled via `-enable-upcoming-feature NoExplicitNonIsolated:migrate` or `swift package migrate --to-feature NoExplicitNonIsolated`.
+
+In both Swift 5 and Swift 6, when `:migrate` is enabled, the compiler temporarily behaves as if `NoExplicitNonIsolated` were disabled, preserving the previous `nonisolated` witness inference with no new errors or runtime changes. It emits a warning in the `NoExplicitNonIsolated` diagnostic group at every witness whose inferred isolation changes:
+
+```swift
+// Swift 5 or Swift 6 with -enable-upcoming-feature NoExplicitNonIsolated:migrate
+
+protocol P {
+  nonisolated func f()
+}
+
+@MainActor
+struct S: P {
+  func f() { } // warning: instance method 'f()' will not infer 'nonisolated' from protocol requirement 'f()', and will be main actor-isolated [#NoExplicitNonIsolated]
+               // note: mark 'f()' 'nonisolated' to keep its current behavior (fix-it: insert 'nonisolated ')
+}
+
+nonisolated func test(_ s: S) {
+  s.f() // okay
+}
+```
+
+The warning is resolved by spelling out the witness's isolation. Applying the fix-it marks the witness `nonisolated`, which preserves its previous source, ABI, and runtime behavior in every language mode:
 
 ```swift
 @MainActor
@@ -274,17 +366,11 @@ struct S: P {
 }
 ```
 
-Alternatively, the programmer can adopt the new behavior right away by marking the witness `@MainActor`, in which case the conformance and the use in `test(_:)` are diagnosed as they would be in the future language mode.
-
-Because the change is mechanically migratable, it is staged in through an upcoming feature that can be folded into a future language mode.
+Alternatively, the programmer can mark the witness with its enclosing global actor (such as `@MainActor`) to preview the conformance and call-site diagnostics, which will be warnings in Swift 5 (except synchronous nonisolated calls for `SendableMetatype`-inheriting protocols) and errors in Swift 6.
 
 ## ABI compatibility
 
-This proposal doesn't change the ABI of any declaration whose isolation is unchanged. A `public` witness whose inferred isolation changes from `nonisolated` to a global actor changes the API of its module; library authors can write `nonisolated` on such witnesses to keep their current isolation.
-
-## Implications on adoption
-
-Adopting the upcoming feature can change the isolation of witnesses, including `public` ones. Library authors should mark the affected witnesses `nonisolated` explicitly when adopting the feature, so that clients aren't affected. With the witnesses annotated, the feature can be adopted and un-adopted without affecting source or ABI compatibility.
+This proposal does not change the ABI of any declaration whose isolation is unchanged. A `public` witness whose inferred isolation changes from `nonisolated` to a global actor changes the API of its module, and library authors can write `nonisolated` on such witnesses to keep their current isolation.
 
 ## Alternatives considered
 
@@ -294,4 +380,4 @@ Instead of ignoring an explicit `nonisolated` on a requirement, the compiler cou
 
 ### A dedicated spelling for pushing witnesses toward `nonisolated`
 
-A protocol author could be given a new spelling that requests `nonisolated` witnesses, keeping the current inference behind an explicit opt-in. As discussed in [SE-0466](https://github.com/swiftlang/swift-evolution/blob/main/proposals/0466-control-default-actor-isolation.md#alternative-to-sendablemetatype-for-suppressing-main-actor-inference), inheriting from `SendableMetatype` already expresses that conformances to a protocol should be `nonisolated`, so this proposal doesn't introduce new syntax.
+A protocol author could be given a new spelling that requests `nonisolated` witnesses, keeping the current inference behind an explicit opt-in. As discussed in [SE-0466](https://github.com/swiftlang/swift-evolution/blob/main/proposals/0466-control-default-actor-isolation.md#alternative-to-sendablemetatype-for-suppressing-main-actor-inference), inheriting from `SendableMetatype` already expresses that conformances to a protocol should be `nonisolated`, so this proposal does not introduce new syntax.
