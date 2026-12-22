@@ -56,7 +56,7 @@ final class SessionStore: @MainActor Clearable {
 
 In the above code, the isolation of the requirements of both `Purgeable` and `Clearable` is the same. One is explicitly `nonisolated`, and the other is `nonisolated` by default. Since the protocols are both `nonisolated`, it is possible to conform to them with a `@MainActor`-isolated conformance, which is what a programmer would want most of the time when conforming a `@MainActor`-isolated type.
 
-However, the inference behavior when conforming an isolated type to these two protocols is different. In the case of `Purgeable`, the witness is inferred as `nonisolated`, producing an error when attempting to access actor-isolated state. By contrast, with `Clearable`, the witness infers the actor isolation from the conforming type and compiles without errors. Programmers have encountered this difference and found it [confusing](https://forums.swift.org/t/effects-of-explicit-nonisolated-on-isolation-inference/82961).
+However, the inference behavior when conforming an isolated type to these two protocols is different. In the case of `Purgeable`, the witness is inferred `nonisolated`, producing an error when attempting to access actor-isolated state. By contrast, with `Clearable`, the witness infers the actor isolation from the conforming type and compiles without errors. Programmers have encountered this difference and found it [confusing](https://forums.swift.org/t/effects-of-explicit-nonisolated-on-isolation-inference/82961).
 
 ## Proposed solution
 
