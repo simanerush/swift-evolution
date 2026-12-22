@@ -49,7 +49,7 @@ final class SessionStore: @MainActor Clearable {
   var entries: [String] = []
 
   func clear() {
-    entries.removeAll()
+    entries.removeAll() // okay 
   }
 }
 ```
