@@ -1,20 +1,19 @@
-# Don't infer witness isolation from `nonisolated` protocol requirements
+# Let witnesses of `nonisolated` protocol requirements default to the isolation of the declaring type
 
 - Proposal: [SE-NNNN](NNNN-align-nonisolated-semantics.md)
 - Authors: [Sima Nerush](https://github.com/simanerush),
   [Nick Teissler](https://github.com/nteissler),
   [Pavel Yaskevich](https://github.com/xedin)
 - Review Manager: TBD
-- Status: **Awaiting implementation**
+- Status: **Implemented**
 - Vision:
   [Improving the approachability of data-race safety](https://github.com/swiftlang/swift-evolution/blob/main/visions/approachable-concurrency.md)
-- Implementation:
-- Upcoming Feature Flag: `NoExplicitNonIsolated`
+- Implementation: On **main** behind `NoExplicitNonIsolated`
 - Review: ([pitch](https://forums.swift.org/...))
 
 ## Summary of changes
 
-Today, witnesses of protocol requirements that are marked with `nonisolated` do not infer the isolation of the declaring type by default. Under this proposal, witnesses of `nonisolated` requirements will behave no differently from witnesses of unannotated requirements, inferring the isolation of the enclosing type if present. To avoid introducing even more confusing behaviors into the language, the feature flag implementing these changes will be enabled unconditionally.
+Today, witnesses of protocol requirements that are marked with `nonisolated` do not infer the isolation of the declaring type by default. Under this proposal, witnesses of `nonisolated` requirements will behave no differently from witnesses of unannotated requirements, defaulting to the isolation of the enclosing type if present. To avoid introducing even more divergent behaviors across compilation configurations, the feature flag implementing these changes will be enabled unconditionally.
 
 ## Motivation
 
@@ -61,7 +60,7 @@ However, the inference behavior when conforming an isolated type to these two pr
 
 ## Proposed solution
 
-We propose that an explicit `nonisolated` on a protocol requirement behave the same way as an implicit `nonisolated` and have no impact on witness isolation. Witnesses do not infer `nonisolated` from such requirements and instead get their isolation from their own context, the same way they already do for unannotated requirements.
+We propose that an explicit `nonisolated` on a protocol requirement behave the same way as an implicit `nonisolated` and have no impact on witness isolation. Witnesses do not infer `nonisolated` from such requirements and instead default to the isolation from their own context, the same way they already do for unannotated requirements.
 
 Under this proposal, `ResponseCache` and `SessionStore` from the [Motivation](#motivation) section behave the same way. `purge()` and `clear()` are both main actor-isolated, letting the programmer isolate the conformances:
 
@@ -143,37 +142,27 @@ extension S3: @MainActor P {
 }
 ```
 
-### Subclassing behavior
+### Inferring the isolation of the subclass onto the override
 
-This inference behavior exists for classes too and is still an open question. This was covered in the vision for approachable concurrency. We have not evaluated the implications of changing the inference behavior for class overrides.
+Notably, a similar inference behavior can be observed with subclasses. Consider the following code:
 
 ```swift
 @MainActor
 class Base {
   var state = 0
-  nonisolated func f() {} // nonisolated is a requirement of the method.
+  nonisolated func f() {}
 }
-
-// we could have isolated subclasses...
 
 class Sub: Base {
-  @MainActor override func f() { // option a) infer nonisolated because it would be invalid otherwise
-                                 // option b) consistent inference rules, force programmer to write nonisolated.
-                                 // consequence: another possible source break if nonisolated is not already written. only in swift 6.
+  override func f() {
     state += 1 // error: main actor-isolated property 'state' can not be mutated from a nonisolated context
-  }
-}
-
-@MainActor
-final class Obj: NSObject {
-  var state = 0
-  override var description: String { // implicit nonisolated on NSObject
-    "\(state)" // warning: 'state' can not be referenced from a nonisolated context
   }
 }
 ```
 
-// TODO: needs actually figuring out how bad the source break is
+In the above code, an override of `f` superclass method infers `nonisolated`, preventing main-actor state from being accessed. To align the behavior of `nonisolated` with protocol requirements in this case, we would need to allow such overrides to infer the isolation of the subclass. Designing the rules around this is still an open question, and would likely need introducing the concept of [isolated subclasses](https://github.com/swiftlang/swift-evolution/blob/main/visions/approachable-concurrency.md#isolated-subclasses-and-overrides) to be usable ergonomically.
+
+This inference behavior exists for classes too and is still an open question. This was covered in the vision for approachable concurrency. We have not evaluated the implications of changing the inference behavior for class overrides.
 
 ## Source compatibility
 
