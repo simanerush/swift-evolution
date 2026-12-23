@@ -13,7 +13,9 @@
 
 ## Summary of changes
 
-Today, witnesses of protocol requirements that are marked with `nonisolated` do not infer the isolation of the declaring type by default. Under this proposal, witnesses of `nonisolated` requirements will behave no differently from witnesses of unannotated requirements, defaulting to the isolation of the enclosing type if present. To avoid introducing even more divergent behaviors across compilation configurations, the feature flag implementing these changes will be enabled unconditionally.
+Today, an explicitly `nonisolated` protocol requirement causes witnesses of that requirement to be inferred `nonisolated`. This is a surprising source of inference, not least because explicitly writing `nonisolated` on a protocol requirement is a stylistic choice from the point of view of the protocol author, but affects the inferred isolation of conformers.
+
+Under this proposal, the isolation of witnesses of `nonisolated` requirements is derived the same as witnesses of unannotated requirements: inferred from the enclosing context (type or extension), default isolation mode of the module, and the requirement's explicit isolation, excluding `nonisolated`. To avoid combinatorial reasoning about isolation rules and to patch an expressivity hole discussed below, we propose enabling this behavior unconditionally.
 
 ## Motivation
 
@@ -49,7 +51,7 @@ final class SessionStore: @MainActor Clearable {
   var entries: [String] = []
 
   func clear() {
-    entries.removeAll() // okay 
+    entries.removeAll() // okay
   }
 }
 ```
@@ -105,7 +107,7 @@ protocol Q {
 
 @MainActor
 struct S1: @MainActor P {
-  var state = State()
+  let state = State()
 
   func f() { // main actor-isolated, previously inferred 'nonisolated'
     state.count += 1 // okay
@@ -114,7 +116,7 @@ struct S1: @MainActor P {
 
 @MainActor
 struct S2: @MainActor Q {
-  var state = State()
+  let state = State()
 
   func g() { // main actor-isolated
     state.count += 1 // okay
@@ -127,7 +129,7 @@ The inference applies both in the primary type declaration and in extensions:
 ```swift
 @MainActor
 struct S3 {
-  var state = State()
+  let state = State()
 }
 
 extension S3: @MainActor P {
@@ -160,9 +162,11 @@ class Sub: Base {
 }
 ```
 
-In the above code, an override of `f` superclass method infers `nonisolated`, preventing main-actor state from being accessed. To align the behavior of `nonisolated` with protocol requirements in this case, we would need to allow such overrides to infer the isolation of the subclass. Designing the rules around this is still an open question, and would likely need introducing the concept of [isolated subclasses](https://github.com/swiftlang/swift-evolution/blob/main/visions/approachable-concurrency.md#isolated-subclasses-and-overrides) to be usable ergonomically.
+In the above code, the override of `f()` infers `nonisolated` from its superclass declaration rather than `@MainActor` from `Sub`, preventing main-actor state from being accessed. However, this is a more reasonable default for classes than for protocols today: unlike isolated conformances, there is no such thing as an [isolated subclass](https://github.com/swiftlang/swift-evolution/blob/main/visions/approachable-concurrency.md#isolated-subclasses-and-overrides), so not inferring `nonisolated` on an override in an isolated subclass would always produce an invalid override.
 
-This inference behavior exists for classes too and is still an open question. This was covered in the vision for approachable concurrency. We have not evaluated the implications of changing the inference behavior for class overrides.
+Moreover, explicit and implicit `nonisolated` already behave consistently across class hierarchies—both infer `nonisolated` onto subclass overrides. Changing class overrides to stop inferring `nonisolated` from superclass declarations would force subclass authors to write `nonisolated` explicitly on overrides, causing a non-trivial source break. Consider `NSObject.description`, which is `nonisolated`: any `@MainActor` subclass of `NSObject` overriding `description` would need to explicitly annotate its override `nonisolated`.
+
+Were [isolated subclasses](https://github.com/swiftlang/swift-evolution/blob/main/visions/approachable-concurrency.md#isolated-subclasses-and-overrides) introduced in the future, aligning override isolation inference with protocol witnesses could be reconsidered. We have not evaluated the full source-compatibility implications of changing inference for class overrides and propose leaving subclassing behavior unchanged as a future direction.
 
 ## Source compatibility
 
